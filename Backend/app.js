@@ -2,6 +2,7 @@ require('dotenv').config()
 
 const crypto = require('node:crypto')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const express = require('express')
 const cors = require('cors')
@@ -10,8 +11,20 @@ const mysql = require('mysql2/promise')
 
 const app = express()
 const port = Number(process.env.PORT || 4000)
-const storageRoot = path.resolve(process.env.FILE_STORAGE_PATH || path.join(__dirname, 'storage'))
+const configuredStoragePath = process.env.FILE_STORAGE_PATH || path.join(__dirname, 'storage')
+const storagePath = configuredStoragePath.startsWith('~/')
+  ? path.join(os.homedir(), configuredStoragePath.slice(2))
+  : configuredStoragePath
+const storageRoot = path.resolve(storagePath)
 fs.mkdirSync(storageRoot, { recursive: true })
+
+const databaseSsl = process.env.DB_SSL === 'true'
+  ? {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+      ...(process.env.DB_SSL_CA ? { ca: fs.readFileSync(path.resolve(process.env.DB_SSL_CA), 'utf8') } : {}),
+    }
+  : undefined
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'localhost',
@@ -19,6 +32,7 @@ const pool = mysql.createPool({
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'folio_files',
+  ...(databaseSsl ? { ssl: databaseSsl } : {}),
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,

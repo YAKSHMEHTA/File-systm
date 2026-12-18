@@ -12,6 +12,14 @@ A starter file management system built with React, Express, Node.js, and MySQL. 
 
 The dashboard starts with demo files if the API is unavailable. With MySQL running, it lists stored files and persists new folders, uploads, renames, and trash operations. Uploads are limited to 50 MB by default and stored under `Backend/storage` (configurable with `FILE_STORAGE_PATH`).
 
+### TiDB Cloud
+
+TiDB Cloud Filesystem and a TiDB SQL database are separate services. The filesystem mount is a place to store uploaded file bytes; MySQL-compatible TiDB is where this API stores file records. The token shown in the Filesystem connection dialog only mounts that filesystem and is not a database credential.
+
+After mounting TiDB Cloud Filesystem at `~/mnt-test`, set `FILE_STORAGE_PATH=~/mnt-test` in `Backend/.env` to store upload contents there. The API expands `~/` and keeps metadata in MySQL. To use a TiDB Cloud SQL instance, fill `DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` from that instance's **Connect** panel, set `DB_PORT=4000`, and enable `DB_SSL=true`. If TiDB supplies a CA certificate, set `DB_SSL_CA` to its local path. For TiDB Cloud Starter/Essential, use the username shown in Connect (including its prefix) and enable TLS.
+
+The backend can only connect after a SQL database instance and its network access are configured. The screenshots show filesystem details, not the SQL endpoint or SQL login.
+
 ## OS concept: synchronization
 
 The API uses a promise queue as a mutex around writes in the current Node process, so two simultaneous mutations cannot interleave. MySQL uses InnoDB transactions and row locks for operations that must remain safe across separate API processes. Each mutation increments a file version so later work can add optimistic conflict detection. Reads can proceed concurrently with writes.
