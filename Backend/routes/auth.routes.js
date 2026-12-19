@@ -33,15 +33,28 @@ router.post('/register', authLimiter, async (req, res, next) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : ''
   if (name.length < 2 || name.length > 80) return res.status(400).json({ error: 'Name must be 2–80 characters.' })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ error: 'Enter a valid email address.' })
-  if (password.length < 12 || password.length > 128) return res.status(400).json({ error: 'Password must be 12–128 characters.' })
+  if (password.length < 12 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must be at least 12 characters and no more than 72 UTF-8 bytes.' })
+  }
 
   try {
     const id = crypto.randomUUID()
     const passwordHash = await bcrypt.hash(password, 12)
-    await pool.execute(
-      'INSERT INTO users (id, email, display_name, password_hash) VALUES (?, ?, ?, ?)',
-      [id, email, name, passwordHash],
-    )
+    const connection = await pool.getConnection()
+    try {
+      await connection.beginTransaction()
+      await connection.execute(
+        'INSERT INTO users (id, email, display_name, password_hash) VALUES (?, ?, ?, ?)',
+        [id, email, name, passwordHash],
+      )
+      const [accounts] = await connection.execute('SELECT COUNT(*) AS count FROM users')
+      if (Number(accounts[0].count) === 1) {
+        // The first account may adopt files created before account support was added.
+        await connection.execute('UPDATE files SET owner_id = ? WHERE owner_id IS NULL', [id])
+      }
+      await connection.commit()
+    } catch (error) { await connection.rollback(); throw error }
+    finally { connection.release() }
     const user = { id, email, display_name: name, role: 'user' }
     res.status(201).json({ token: issueToken(user), user: cleanUser(user) })
   } catch (error) {
@@ -53,7 +66,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
 router.post('/login', authLimiter, async (req, res, next) => {
   const email = String(req.body?.email || '').trim().toLowerCase()
   const password = typeof req.body?.password === 'string' ? req.body.password : ''
-  if (!email || !password || email.length > 254 || password.length > 128) {
+  if (!email || !password || email.length > 254 || Buffer.byteLength(password, 'utf8') > 72) {
     return res.status(401).json({ error: 'Email or password is incorrect.' })
   }
 

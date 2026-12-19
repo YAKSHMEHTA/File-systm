@@ -40,6 +40,27 @@ const fileSelect = `SELECT f.id, f.name, f.kind, f.extension, f.mime_type, f.siz
     AND child.owner_id = f.owner_id AND child.deleted_at IS NULL) AS child_count
   FROM files f`
 
+router.get('/folders', async (req, res, next) => {
+  try {
+    const [rows] = await pool.execute(
+      "SELECT id, name, parent_id FROM files WHERE owner_id = ? AND kind = 'folder' AND deleted_at IS NULL ORDER BY name ASC",
+      [req.user.id],
+    )
+    const byId = new Map(rows.map((folder) => [folder.id, folder]))
+    const labels = new Map()
+    function labelFor(folder, visited = new Set()) {
+      if (labels.has(folder.id)) return labels.get(folder.id)
+      if (visited.has(folder.id)) return folder.name
+      visited.add(folder.id)
+      const parent = folder.parent_id ? byId.get(folder.parent_id) : null
+      const label = parent ? `${labelFor(parent, visited)} / ${folder.name}` : folder.name
+      labels.set(folder.id, label)
+      return label
+    }
+    res.json(rows.map((folder) => ({ ...folder, path_label: labelFor(folder) })))
+  } catch (error) { next(error) }
+})
+
 async function lockParent(connection, parentId, ownerId) {
   if (!parentId) return null
   const [rows] = await connection.execute(

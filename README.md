@@ -6,11 +6,38 @@ A starter file management system built with React, Express, Node.js, and MySQL. 
 
 1. Create the schema: `mysql -u root -p < Backend/schema.sql`
 2. Copy `Backend/.env.example` to `Backend/.env` and set your MySQL credentials.
-3. Start the API: `cd Backend && npm install && npm run dev`
-4. In another terminal, start React: `cd Frontend && npm install && npm run dev`
-5. Open the Vite URL, usually `http://localhost:5173`.
+3. Generate a random `JWT_SECRET` (at least 32 characters) and set it in `Backend/.env`.
+4. Apply the additive auth migration: `cd Backend && npm install && npm run migrate`
+5. Start the API: `npm run dev`
+6. In another terminal, start React: `cd Frontend && npm install && npm run dev`
+7. Open the Vite URL, usually `http://localhost:5173`, then create an account.
 
-The dashboard starts with demo files if the API is unavailable. With MySQL running, it lists stored files and persists new folders, uploads, renames, and trash operations. Uploads are limited to 50 MB by default and stored under `Backend/storage` (configurable with `FILE_STORAGE_PATH`).
+Folio now requires an account to access files. Uploads are limited to 50 MB by default and stored under `Backend/storage` (configurable with `FILE_STORAGE_PATH`).
+
+## Authentication and authorization
+
+- Passwords are hashed with bcrypt; passwords have a 12-character minimum.
+- Sign-in issues a 12-hour JWT. Set a unique `JWT_SECRET`; tokens are sent as bearer tokens.
+- Auth endpoints are rate limited. Public registration always creates a regular user.
+- Every file and folder query is scoped to the authenticated user's ID. Parent folders are checked for ownership before children can be created or uploaded. Move operations reject folder cycles.
+- Existing files with no owner are claimed by the first account created after the migration. The migration reports how many such records exist.
+
+## Folder structure
+
+Folders are rows in `files` with `kind = 'folder'` and an optional `parent_id`; files use the same parent relationship. The UI opens folders on double-click, builds breadcrumbs, creates/uploads into the open folder, and can move items through the context menu. Deleting a folder soft-deletes its full subtree.
+
+## Source layout
+
+```text
+Backend/
+  config/       database pool and file storage path
+  middleware/   JWT authentication
+  routes/       auth and owner-scoped file APIs
+  scripts/      additive database migration
+Frontend/src/
+  components/   sign-in and registration screen
+  services/     authenticated API client
+```
 
 ### TiDB Cloud
 
