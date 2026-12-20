@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import AuthScreen from "./components/AuthScreen.jsx";
-import { apiRequest, downloadFile as requestDownload, TOKEN_KEY } from "./services/api.js";
+import { apiRequest, downloadFile as requestDownload } from "./services/api.js";
 
 const navItems = [
 	["Overview", "◫"],
@@ -30,11 +30,18 @@ function FileIcon({ file }) {
 	);
 }
 
+function formatBytes(bytes) {
+	if (!bytes) return "0 B";
+	const units = ["B", "KB", "MB", "GB", "TB"];
+	const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+	return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
 function App() {
 	const [files, setFiles] = useState([]);
-	const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY));
+	const [token, setToken] = useState("cookie");
 	const [user, setUser] = useState(null);
-	const [authLoading, setAuthLoading] = useState(() => Boolean(localStorage.getItem(TOKEN_KEY)));
+	const [authLoading, setAuthLoading] = useState(true);
 	const [authConnectionError, setAuthConnectionError] = useState("");
 	const [folderPath, setFolderPath] = useState([]);
 	const currentFolderId = folderPath.at(-1)?.id || null;
@@ -50,6 +57,8 @@ function App() {
 	const [movingFile, setMovingFile] = useState(null);
 	const [folderChoices, setFolderChoices] = useState([]);
 	const [moveTarget, setMoveTarget] = useState("");
+	const [searchResults, setSearchResults] = useState(null);
+	const [storageStats, setStorageStats] = useState(null);
 	const uploadRef = useRef(null);
 
 	useEffect(() => {
@@ -67,7 +76,6 @@ function App() {
 				if (cancelled) return;
 				setAuthLoading(false);
 				if (error.status === 401) {
-					localStorage.removeItem(TOKEN_KEY);
 					setToken(null);
 					setFolderPath([]);
 				} else setAuthConnectionError("Could not reach the file service. Check that the backend is running, then refresh.");
@@ -91,7 +99,6 @@ function App() {
 			.catch((error) => {
 				if (cancelled) return;
 				if (error.status === 401) {
-					localStorage.removeItem(TOKEN_KEY);
 					setToken(null);
 					setUser(null);
 				} else showNotice(error.message);
@@ -101,7 +108,30 @@ function App() {
 		};
 	}, [token, user, currentFolderId, section]);
 
-	const visibleFiles = useMemo(() => files.filter((file) => file.name.toLowerCase().includes(query.toLowerCase())), [files, query]);
+	useEffect(() => {
+		if (!token || !user) return;
+		apiRequest("/files/stats")
+			.then(setStorageStats)
+			.catch((error) => showNotice(error.message));
+	}, [token, user, files]);
+
+	useEffect(() => {
+		const search = query.trim();
+		if (!token || !user || !search) return;
+		const timeout = window.setTimeout(() => {
+			apiRequest(`/files/search?q=${encodeURIComponent(search)}`)
+				.then((data) => setSearchResults({ query: search, ownerId: user.id, files: data.map(toDisplayFile) }))
+				.catch((error) => showNotice(error.message));
+		}, 250);
+		return () => window.clearTimeout(timeout);
+	}, [query, token, user]);
+
+	const visibleFiles = useMemo(() => {
+		const search = query.trim();
+		if (!search) return files;
+		if (searchResults?.query === search && searchResults.ownerId === user?.id) return searchResults.files;
+		return files.filter((file) => file.name.toLowerCase().includes(search.toLowerCase()));
+	}, [files, query, searchResults, user?.id]);
 	function showNotice(message) {
 		setNotice(message);
 		window.setTimeout(() => setNotice(""), 2800);
@@ -109,12 +139,17 @@ function App() {
 
 	function acceptAuthentication(currentUser) {
 		setUser(currentUser);
-		setToken(localStorage.getItem(TOKEN_KEY));
+		setToken("cookie");
 		setFolderPath([]);
 	}
 
-	function signOut() {
-		localStorage.removeItem(TOKEN_KEY);
+	async function signOut() {
+		try {
+			await apiRequest("/auth/logout", { method: "POST" });
+		} catch (error) {
+			showNotice(`Could not complete sign out: ${error.message}`);
+			return;
+		}
 		setToken(null);
 		setUser(null);
 		setFiles([]);
@@ -317,13 +352,23 @@ function App() {
 					<div className="storage-copy">
 						<span>Storage used</span>
 						<b>
-							2.4 <small>of 10 GB</small>
+							{formatBytes(storageStats?.used_bytes || 0)}{" "}
+							<small>of {formatBytes(storageStats?.quota_bytes || 10 * 1024 * 1024 * 1024)}</small>
 						</b>
 					</div>
 					<div className="storage-track">
-						<i />
+						<i
+							style={{
+								width: `${Math.min(
+									100,
+									storageStats?.quota_bytes
+										? (storageStats.used_bytes / storageStats.quota_bytes) * 100
+										: 0,
+								)}%`,
+							}}
+						/>
 					</div>
-					<p>Plenty of room to grow</p>
+					<p>{storageStats ? `${storageStats.file_count} files · ${storageStats.folder_count} folders` : "Loading storage…"}</p>
 				</div>
 				<div className="side-spacer" />
 				<div className="sync-card">
@@ -434,15 +479,30 @@ function App() {
 						<div className="banner-icon">✦</div>
 						<div className="banner-message">
 							<b>A little room for what’s next.</b>
-							<span>You’ve used 24% of your available storage.</span>
+							<span>
+								You’ve used{" "}
+								{storageStats?.quota_bytes
+									? Math.round((storageStats.used_bytes / storageStats.quota_bytes) * 100)
+									: 0}
+								% of your available storage.
+							</span>
 						</div>
 						<div className="banner-progress">
 							<div>
-								<span>2.4 GB</span>
-								<span>10 GB</span>
+								<span>{formatBytes(storageStats?.used_bytes || 0)}</span>
+								<span>{formatBytes(storageStats?.quota_bytes || 10 * 1024 * 1024 * 1024)}</span>
 							</div>
 							<div className="banner-track">
-								<i />
+								<i
+									style={{
+										width: `${Math.min(
+											100,
+											storageStats?.quota_bytes
+												? (storageStats.used_bytes / storageStats.quota_bytes) * 100
+												: 0,
+										)}%`,
+									}}
+								/>
 							</div>
 						</div>
 						<button className="banner-link" onClick={() => showNotice("Your plan has plenty of available storage")}>

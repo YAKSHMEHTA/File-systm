@@ -24,6 +24,10 @@ Users can create accounts, organize files in nested folders, upload and download
 - Recent-files and trash views
 - Grid and list layouts
 - Search by file or folder name
+- Server-side search across all owned active items
+- Live storage usage, file, folder, and trash totals
+- Storage-quota enforcement for uploads
+- HttpOnly, SameSite JWT cookie authentication with logout
 - 50 MB default upload limit per file
 - Password and sign-in attempt validation
 - Responsive React interface
@@ -151,6 +155,7 @@ DB_PASSWORD=
 DB_NAME=folio_files
 DB_SSL=false
 JWT_EXPIRES_IN=12h
+STORAGE_QUOTA_BYTES=10737418240
 FILE_STORAGE_PATH=./storage
 MAX_UPLOAD_BYTES=52428800
 ```
@@ -194,6 +199,28 @@ Open the URL printed by Vite, usually `http://localhost:5173`, and create an acc
 - Open `Recent` to view recently updated items.
 - Sign out from the profile area.
 
+## Production Deployment
+
+The deployed frontend uses a same-origin `/api` proxy so its HttpOnly session cookie works without relying on third-party cookies. `Frontend/vercel.json` sends those requests to the Render API. Leave `VITE_API_URL` unset in Vercel (or set it to `/api`); do not point the browser directly at the Render hostname.
+
+### Vercel
+
+- Set the project root directory to `Frontend`.
+- Use `npm run build` as the build command and `dist` as the output directory.
+- Ensure `VITE_API_URL` is unset or set to `/api`, then redeploy.
+
+### Render
+
+- Create a Web Service with root directory `Backend`, build command `npm ci`, and start command `npm start`.
+- Set `NODE_ENV=production` and `FRONTEND_ORIGIN=https://file-systm.vercel.app` (add any custom frontend origins as a comma-separated list).
+- Set `JWT_SECRET` to a new random value of at least 32 characters. Keep credentials in Render's environment settings, never in the repository.
+- Set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` for a production MySQL-compatible database. Enable `DB_SSL=true` when the provider requires TLS.
+- Attach a persistent disk mounted at `/var/data`, then set `FILE_STORAGE_PATH=/var/data`. The backend refuses to start in production without an explicit storage path. Render's ordinary service filesystem is ephemeral; ensure the path is actually backed by the attached persistent disk or uploaded file contents can be lost when the service restarts or redeploys.
+- Configure the Render health check path as `/api/health`. Run `npm run migrate` once against the production database before serving traffic.
+- Set `MAX_UPLOAD_BYTES` and `STORAGE_QUOTA_BYTES` to values appropriate for the persistent disk capacity.
+
+The API also permits the configured frontend origin for credentialed CORS requests. The Vercel proxy is the browser-facing API route; allow direct API access only if you deliberately configure the matching frontend origin and cookie behavior.
+
 Moving or deleting a folder also applies to its descendants. Before a folder is moved, the API checks whether it would become a child of itself or of a descendant.
 
 ## Storage Configuration
@@ -216,17 +243,20 @@ The mount must be available before the backend starts. The TiDB Filesystem token
 
 ## API Overview
 
-File routes require an `Authorization: Bearer <token>` header.
+File and authentication routes use the HttpOnly `folio_session` JWT cookie. The legacy `Authorization: Bearer <token>` header is still accepted by the API middleware.
 
 | Method | Route | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/auth/register` | Create an account |
 | `POST` | `/api/auth/login` | Sign in |
 | `GET` | `/api/auth/me` | Get the current account |
+| `POST` | `/api/auth/logout` | Clear the JWT session cookie |
 | `GET` | `/api/files` | List active root items |
 | `GET` | `/api/files?parentId=<folder-id>` | List a folder's contents |
 | `GET` | `/api/files/folders` | List folders for move navigation |
 | `GET` | `/api/files/trash` | List trashed items |
+| `GET` | `/api/files/search?q=<text>` | Search owned active items |
+| `GET` | `/api/files/stats` | Get file, folder, trash, and storage totals |
 | `GET` | `/api/files/:id/download` | Download an owned file |
 | `POST` | `/api/files/folders` | Create a folder |
 | `POST` | `/api/files/upload` | Upload a file using the `file` form field |
@@ -257,6 +287,7 @@ The process-local queue and database locks are separate mechanisms: the queue pr
 ## Security
 
 - Passwords are stored as bcrypt hashes
+- JWT sessions are stored in an HttpOnly cookie rather than browser local storage
 - JWT tokens have a configurable 12-hour default lifetime
 - File and folder operations require authentication
 - Every database operation checks the authenticated owner's ID
@@ -286,6 +317,7 @@ Backend/
   schema.sql                  New database schema
 
 Frontend/
+  vercel.json                Same-origin API proxy for production
   src/
     App.jsx                   File browser and navigation
     components/
@@ -335,5 +367,4 @@ Folio is a learning project, not a complete commercial file-management service.
 - It supports individual ownership, not shared folders or collaborative permissions.
 - It does not provide password reset or email verification.
 - It does not maintain a historical version table for uploaded files.
-- Search is limited to the items currently loaded in the interface.
 - Automatic trash expiration is not implemented.

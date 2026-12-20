@@ -27,6 +27,16 @@ function issueToken(user) {
 	});
 }
 
+function setSessionCookie(res, token) {
+	res.cookie("folio_session", token, {
+		httpOnly: true,
+		secure: process.env.NODE_ENV === "production",
+		sameSite: "lax",
+		maxAge: 12 * 60 * 60 * 1000,
+		path: "/",
+	});
+}
+
 router.post("/register", authLimiter, async (req, res, next) => {
 	const name = String(req.body?.name || "").trim();
 	const email = String(req.body?.email || "")
@@ -65,7 +75,8 @@ router.post("/register", authLimiter, async (req, res, next) => {
 			connection.release();
 		}
 		const user = { id, email, display_name: name, role: "user" };
-		res.status(201).json({ token: issueToken(user), user: cleanUser(user) });
+		setSessionCookie(res, issueToken(user));
+		res.status(201).json({ user: cleanUser(user) });
 	} catch (error) {
 		if (error.code === "ER_DUP_ENTRY") return res.status(409).json({ error: "An account with that email already exists." });
 		next(error);
@@ -89,7 +100,8 @@ router.post("/login", authLimiter, async (req, res, next) => {
 			return res.status(401).json({ error: "Email or password is incorrect." });
 		}
 		const user = cleanUser(rows[0]);
-		res.json({ token: issueToken(user), user });
+		setSessionCookie(res, issueToken(rows[0]));
+		res.json({ user });
 	} catch (error) {
 		next(error);
 	}
@@ -103,6 +115,16 @@ router.get("/me", requireAuth, async (req, res, next) => {
 	} catch (error) {
 		next(error);
 	}
+});
+
+router.post("/logout", requireAuth, (_req, res) => {
+	res.clearCookie("folio_session", {
+		httpOnly: true,
+		secure: process.env.NODE_ENV === "production",
+		sameSite: "lax",
+		path: "/",
+	});
+	res.status(204).end();
 });
 
 module.exports = router;

@@ -13,12 +13,38 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 	throw new Error("Set a random JWT_SECRET of at least 32 characters in Backend/.env");
 }
 
+const productionFrontendOrigin = "https://file-systm.vercel.app";
+const configuredOrigins = (process.env.FRONTEND_ORIGIN || "")
+	.split(",")
+	.map((origin) => origin.trim())
+	.filter(Boolean);
+const allowedOrigins = new Set([
+	...(process.env.NODE_ENV === "production" ? [productionFrontendOrigin] : ["http://localhost:5173"]),
+	...configuredOrigins.filter(
+		(origin) => process.env.NODE_ENV !== "production" || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin),
+	),
+]);
+
 const app = express();
 app.disable("x-powered-by");
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN || "http://localhost:5173" }));
+if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
+app.use(
+	cors({
+		origin(origin, callback) {
+			callback(null, origin && allowedOrigins.has(origin) ? origin : false);
+		},
+		credentials: true,
+	}),
+);
+app.use((req, res, next) => {
+	const origin = req.get("origin");
+	if (!origin || ["GET", "HEAD", "OPTIONS"].includes(req.method) || allowedOrigins.has(origin)) return next();
+	res.status(403).json({ error: "This origin is not allowed to modify your account." });
+});
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/api/health", async (_req, res) => {
+	res.set("Cache-Control", "no-store");
 	try {
 		await pool.query("SELECT 1");
 		res.json({ status: "ok", database: "connected" });

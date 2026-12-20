@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://file-systm.onrender.com/api/:path*"
+    }
+  ]
+}

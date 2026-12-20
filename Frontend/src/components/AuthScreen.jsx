@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { apiRequest, TOKEN_KEY } from "../services/api";
+import { apiRequest } from "../services/api";
 import "./AuthScreen.css";
 
 export default function AuthScreen({ onAuthenticated, connectionError }) {
@@ -19,7 +19,6 @@ export default function AuthScreen({ onAuthenticated, connectionError }) {
 				method: "POST",
 				body: JSON.stringify(mode === "login" ? { email, password } : { name, email, password }),
 			});
-			localStorage.setItem(TOKEN_KEY, result.token);
 			onAuthenticated(result.user);
 		} catch (requestError) {
 			setError(requestError.message);

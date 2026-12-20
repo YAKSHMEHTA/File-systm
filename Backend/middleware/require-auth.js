@@ -3,10 +3,18 @@ const jwt = require("jsonwebtoken");
 function requireAuth(req, res, next) {
 	const authorization = req.get("authorization") || "";
 	const [scheme, token] = authorization.split(" ");
-	if (scheme !== "Bearer" || !token) return res.status(401).json({ error: "Sign in to continue." });
+	const cookieHeader = req.headers.cookie || "";
+	const cookieToken = cookieHeader
+		.split(";")
+		.map((part) => part.trim())
+		.find((part) => part.startsWith("folio_session="))
+		?.slice("folio_session=".length);
+	const bearerToken = scheme === "Bearer" ? token : null;
+	const sessionToken = cookieToken || bearerToken;
+	if (!sessionToken) return res.status(401).json({ error: "Sign in to continue." });
 
 	try {
-		const claims = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+		const claims = jwt.verify(sessionToken, process.env.JWT_SECRET, { algorithms: ["HS256"] });
 		req.user = { id: claims.sub, email: claims.email, role: claims.role };
 		next();
 	} catch {

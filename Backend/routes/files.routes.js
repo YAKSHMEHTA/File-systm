@@ -16,6 +16,14 @@ const upload = multer({
 	limits: { fileSize: Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 * 1024), files: 1 },
 });
 
+async function removeIncompleteUpload(filePath) {
+	try {
+		await fs.promises.unlink(filePath);
+	} catch (error) {
+		if (error.code !== "ENOENT") console.error("Could not remove incomplete upload:", error);
+	}
+}
+
 router.use(requireAuth);
 
 function publicFile(row) {
@@ -39,6 +47,54 @@ const fileSelect = `SELECT f.id, f.name, f.kind, f.extension, f.mime_type, f.siz
   (SELECT COUNT(*) FROM files child WHERE child.parent_id = f.id
     AND child.owner_id = f.owner_id AND child.deleted_at IS NULL) AS child_count
   FROM files f`;
+
+router.get("/stats", async (req, res, next) => {
+	try {
+		const [[stats], [trash], [folders]] = await Promise.all([
+			pool.execute(
+				`SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS used_bytes
+				 FROM files WHERE owner_id = ? AND kind = 'file' AND deleted_at IS NULL`,
+				[req.user.id],
+			),
+			pool.execute(
+				"SELECT COUNT(*) AS trash_count FROM files WHERE owner_id = ? AND deleted_at IS NOT NULL",
+				[req.user.id],
+			),
+			pool.execute(
+				"SELECT COUNT(*) AS folder_count FROM files WHERE owner_id = ? AND kind = 'folder' AND deleted_at IS NULL",
+				[req.user.id],
+			),
+		]);
+		const quotaBytes = Number(process.env.STORAGE_QUOTA_BYTES || 10 * 1024 * 1024 * 1024);
+		const usedBytes = Number(stats[0].used_bytes || 0);
+		res.json({
+			file_count: Number(stats[0].file_count || 0),
+			folder_count: Number(folders[0].folder_count || 0),
+			trash_count: Number(trash[0].trash_count || 0),
+			used_bytes: usedBytes,
+			quota_bytes: quotaBytes,
+			remaining_bytes: Math.max(quotaBytes - usedBytes, 0),
+		});
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.get("/search", async (req, res, next) => {
+	const query = String(req.query.q || "").trim().slice(0, 180);
+	if (!query) return res.json([]);
+	try {
+		const [rows] = await pool.execute(
+			`${fileSelect} WHERE f.owner_id = ? AND f.deleted_at IS NULL
+			 AND (f.name LIKE ? OR f.extension LIKE ? OR f.mime_type LIKE ?)
+			 ORDER BY f.kind = 'folder' DESC, f.updated_at DESC LIMIT 100`,
+			[req.user.id, `%${query}%`, `%${query}%`, `%${query}%`],
+		);
+		res.json(rows.map(publicFile));
+	} catch (error) {
+		next(error);
+	}
+});
 
 router.get("/folders", async (req, res, next) => {
 	try {
@@ -165,6 +221,16 @@ router.post("/upload", upload.single("file"), async (req, res, next) => {
 					await connection.rollback();
 					return parentError;
 				}
+				await connection.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", [req.user.id]);
+				const [[usage]] = await connection.execute(
+					"SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes FROM files WHERE owner_id = ? AND kind = 'file' AND deleted_at IS NULL",
+					[req.user.id],
+				);
+				const quotaBytes = Number(process.env.STORAGE_QUOTA_BYTES || 10 * 1024 * 1024 * 1024);
+				if (Number(usage.used_bytes || 0) + req.file.size > quotaBytes) {
+					await connection.rollback();
+					return { status: 413, error: "The upload exceeds your storage quota." };
+				}
 				await connection.execute(
 					"INSERT INTO files (id, owner_id, parent_id, name, kind, extension, mime_type, size_bytes, storage_key) VALUES (?, ?, ?, ?, 'file', ?, ?, ?, ?)",
 					[
@@ -188,13 +254,13 @@ router.post("/upload", upload.single("file"), async (req, res, next) => {
 			}
 		});
 		if (failure) {
-			await fs.promises.unlink(req.file.path).catch(() => {});
+			await removeIncompleteUpload(req.file.path);
 			return res.status(failure.status).json({ error: failure.error });
 		}
 		const [rows] = await pool.execute(`${fileSelect} WHERE f.id = ? AND f.owner_id = ?`, [id, req.user.id]);
 		res.status(201).json(publicFile(rows[0]));
 	} catch (error) {
-		await fs.promises.unlink(req.file.path).catch(() => {});
+		await removeIncompleteUpload(req.file.path);
 		next(error);
 	}
 });
